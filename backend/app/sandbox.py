@@ -9,14 +9,14 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 from pydantic import TypeAdapter
 
-from .contracts import RunResult
-from .datasets import seed_sql
+from .contracts import InspectSampleResult, RunResult
 from .sqlite_runner import MAX_RESULT_BYTES, MAX_SQL_SECONDS, failure
 
 RUNNER = Path(__file__).with_name("sqlite_runner.py")
-RESULT_ADAPTER = TypeAdapter(RunResult)
+RUN_RESULT_ADAPTER = TypeAdapter(RunResult)
+INSPECT_RESULT_ADAPTER = TypeAdapter(InspectSampleResult)
 SLOTS = BoundedSemaphore(4)
-RESPONSE_LIMIT = MAX_RESULT_BYTES + 8192
+RESPONSE_LIMIT = MAX_RESULT_BYTES + 16384
 MEMORY_LIMIT = 96 * 1024 * 1024
 OUTER_TIMEOUT = MAX_SQL_SECONDS + 3
 
@@ -27,7 +27,7 @@ class RunnerFailure(Exception):
         super().__init__(message)
 
 
-def run_locally(payload):
+def run_locally(payload: bytes):
     completed = subprocess.run(
         [sys.executable, "-I", str(RUNNER)],
         input=payload, capture_output=True, check=True, timeout=OUTER_TIMEOUT,
@@ -36,7 +36,7 @@ def run_locally(payload):
     return completed.stdout
 
 
-def run_in_judge(origin, payload):
+def run_in_judge(origin: str, payload: bytes):
     command = {
         "args": ["/usr/local/bin/python3", "-I", "/w/run_sql.py"],
         "files": [
@@ -59,32 +59,40 @@ def run_in_judge(origin, payload):
         output = json.loads(response.read(2 * RESPONSE_LIMIT + 8192))[0]
     status = output["status"]
     if status == "Time Limit Exceeded":
-        raise RunnerFailure("timeout", "查询超过执行时限。")
+        raise RunnerFailure("timeout", "执行超过时限。")
     if status in {"Memory Limit Exceeded", "Output Limit Exceeded"}:
-        raise RunnerFailure("limit", "查询超过沙箱资源限制。")
+        raise RunnerFailure("limit", "超出沙箱资源限制。")
     if status != "Accepted":
         raise RunnerFailure("sandbox_error", "SQLite 沙箱暂不可用。")
     return output["files"]["stdout"]
 
 
-def execute_sql(dataset_id: str, sql: str) -> RunResult:
+def _invoke_sandbox(payload_dict: dict, adapter: TypeAdapter):
     started = time.monotonic()
     if not SLOTS.acquire(blocking=False):
         result = failure("busy", "运行请求较多，请稍后重试。")
     else:
         try:
-            payload = json.dumps({"seed": seed_sql(dataset_id), "sql": sql}).encode()
+            payload = json.dumps(payload_dict).encode()
             origin = os.environ.get("GO_JUDGE_URL")
             output = run_in_judge(origin, payload) if origin else run_locally(payload)
-            return RESULT_ADAPTER.validate_json(output)
+            return adapter.validate_json(output)
         except RunnerFailure as exc:
             result = failure(exc.code, str(exc))
         except subprocess.TimeoutExpired:
-            result = failure("timeout", "查询超过执行时限。")
+            result = failure("timeout", "执行超过时限。")
         except (OSError, ValueError, LookupError, TypeError, subprocess.CalledProcessError):
             result = failure("sandbox_error", "SQLite 沙箱暂不可用。")
         finally:
             SLOTS.release()
-    return RESULT_ADAPTER.validate_python({
+    return adapter.validate_python({
         **result, "elapsed_ms": round((time.monotonic() - started) * 1000, 2),
     })
+
+
+def execute_sql(seed_sql: str, sql: str) -> RunResult:
+    return _invoke_sandbox({"mode": "query", "seed": seed_sql, "sql": sql}, RUN_RESULT_ADAPTER)
+
+
+def inspect_sample(seed_sql: str) -> InspectSampleResult:
+    return _invoke_sandbox({"mode": "inspect", "seed": seed_sql}, INSPECT_RESULT_ADAPTER)

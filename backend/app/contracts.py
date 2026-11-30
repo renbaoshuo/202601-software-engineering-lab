@@ -2,17 +2,9 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-DatasetId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
 SqlText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=16_384)]
+SeedSqlText = Annotated[str, StringConstraints(strip_whitespace=True, max_length=32_768)]
 Cell = str | int | float | None
-
-
-class Dataset(BaseModel):
-    id: DatasetId
-    name: str
-    description: str
-    sample_sql: str
-    sample_goal: str
 
 
 class Column(BaseModel):
@@ -32,18 +24,47 @@ class Table(BaseModel):
     name: str
     columns: list[Column]
     foreign_keys: list[ForeignKey]
+    row_count: int = 0
+    preview_columns: list[str] = Field(default_factory=list)
+    preview_rows: list[list[Cell]] = Field(default_factory=list)
 
 
-class DatasetSchema(BaseModel):
-    dataset: Dataset
+class InspectSampleRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    seed_sql: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=32_768)]
+
+
+class InspectSampleSuccess(BaseModel):
+    status: Literal["ok"]
     tables: list[Table]
+    elapsed_ms: float
+
+
+class InspectSampleFailure(BaseModel):
+    status: Literal["error", "timeout"]
+    code: Literal["sql_error", "seed_disallowed", "timeout", "limit", "busy", "sandbox_error"]
+    message: str
+    elapsed_ms: float
+
+
+InspectSampleResult = Annotated[InspectSampleSuccess | InspectSampleFailure, Field(discriminator="status")]
 
 
 class RunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    dataset_id: DatasetId
+    seed_sql: SeedSqlText = ""
     sql: SqlText
+
+
+class StatementResult(BaseModel):
+    index: int
+    sql: str
+    columns: list[str] = Field(default_factory=list)
+    rows: list[list[Cell]] = Field(default_factory=list)
+    truncated: bool = False
+    affected_rows: int | None = None
 
 
 class RunSuccess(BaseModel):
@@ -51,12 +72,15 @@ class RunSuccess(BaseModel):
     columns: list[str]
     rows: list[list[Cell]]
     truncated: bool
+    affected_rows: int | None = None
+    tables: list[Table] = Field(default_factory=list)
+    results: list[StatementResult] = Field(default_factory=list)
     elapsed_ms: float
 
 
 class RunFailure(BaseModel):
     status: Literal["error", "timeout"]
-    code: Literal["sql_error", "read_only", "timeout", "limit", "busy", "sandbox_error"]
+    code: Literal["sql_error", "disallowed", "seed_disallowed", "timeout", "limit", "busy", "sandbox_error"]
     message: str
     elapsed_ms: float
 
