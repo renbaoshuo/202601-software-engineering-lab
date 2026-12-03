@@ -1,9 +1,26 @@
-import { Modal } from '@mantine/core';
+import {
+  Alert,
+  Badge,
+  Button,
+  Group,
+  Modal,
+  NumberInput,
+  Paper,
+  PasswordInput,
+  Stack,
+  Text,
+  TextInput,
+} from '@mantine/core';
+import { IconAlertCircle, IconCheck, IconPlugConnected, IconTrash } from '@tabler/icons-react';
 import { useEffect, useRef, useState } from 'react';
 import { MAX_OUTPUT_TOKENS, testModel, type Compatibility, type ModelConfig } from './model';
 
 const defaultConfig: ModelConfig = {
-  base_url: '', api_key: '', model: '', context_length: 128_000, max_output_tokens: 2048,
+  base_url: 'https://api.deepseek.com/v1',
+  api_key: '',
+  model: 'deepseek-chat',
+  context_length: 128_000,
+  max_output_tokens: 4096,
 };
 
 const checks = [
@@ -12,8 +29,9 @@ const checks = [
   ['model', '模型可用'],
   ['tools', '函数工具调用'],
 ] as const;
+
 const checkText = { pass: '通过', fail: '失败', unchecked: '未检查' };
-const checkStyle = { pass: 'is-success', fail: 'is-error', unchecked: 'is-neutral' };
+const checkColor = { pass: 'teal', fail: 'red', unchecked: 'gray' };
 
 interface Props {
   config: ModelConfig | null;
@@ -22,12 +40,11 @@ interface Props {
 }
 
 export function ModelSettings({ config, close, save }: Props) {
-  const [draft, setDraft] = useState(config ?? defaultConfig);
+  const [draft, setDraft] = useState<ModelConfig>(config ?? defaultConfig);
   const [result, setResult] = useState<Compatibility>();
   const [error, setError] = useState('');
   const [testing, setTesting] = useState(false);
   const request = useRef<AbortController | null>(null);
-  const form = useRef<HTMLFormElement>(null);
 
   useEffect(() => () => request.current?.abort(), []);
 
@@ -37,11 +54,27 @@ export function ModelSettings({ config, close, save }: Props) {
     setResult(undefined);
   }
 
-  function checkedDraft() {
-    if (!form.current?.reportValidity()) return;
-    const value = { ...draft, base_url: draft.base_url.trim(), model: draft.model.trim(), api_key: draft.api_key.trim() };
+  function validateDraft(): ModelConfig | undefined {
+    const value: ModelConfig = {
+      ...draft,
+      base_url: draft.base_url.trim(),
+      model: draft.model.trim(),
+      api_key: draft.api_key.trim(),
+    };
+    if (!value.base_url || !/^https?:\/\/.+/.test(value.base_url)) {
+      setError('请输入有效的 API Endpoint（如 https://api.openai.com/v1）。');
+      return;
+    }
     if (!value.model || !value.api_key || /[^\x21-\x7e]/.test(value.api_key)) {
       setError('请填写 Model ID 和有效的 API Key。');
+      return;
+    }
+    if (!Number.isInteger(value.context_length) || value.context_length < 1024) {
+      setError('上下文长度需为不小于 1024 的整数。');
+      return;
+    }
+    if (!Number.isInteger(value.max_output_tokens) || value.max_output_tokens < 128) {
+      setError('最大输出 Token 需为不小于 128 的整数。');
       return;
     }
     if (value.max_output_tokens >= value.context_length) {
@@ -51,8 +84,8 @@ export function ModelSettings({ config, close, save }: Props) {
     return value;
   }
 
-  async function test() {
-    const value = checkedDraft();
+  async function handleTest() {
+    const value = validateDraft();
     if (!value || request.current) return;
     const controller = new AbortController();
     request.current = controller;
@@ -79,54 +112,127 @@ export function ModelSettings({ config, close, save }: Props) {
   }
 
   return (
-    <Modal opened onClose={close} title="模型配置" centered size="md" closeButtonProps={{ 'aria-label': '关闭模型配置' }}>
-      <form ref={form} className="model-form" onSubmit={event => {
-        event.preventDefault();
-        const value = checkedDraft();
-        if (value) persist(value);
-      }}>
-        <p className="muted">配置保存在此浏览器。测试和诊断会使用你的模型额度。</p>
-        <fieldset disabled={testing}>
-          <label className="field">API Endpoint
-            <input data-autofocus type="url" placeholder="https://api.openai.com/v1" required maxLength={400}
-              value={draft.base_url} onChange={event => change('base_url', event.target.value)} />
-          </label>
-          <label className="field">API Key
-            <input type="password" autoComplete="new-password" required maxLength={1024}
-              value={draft.api_key} onChange={event => change('api_key', event.target.value)} />
-          </label>
-          <label className="field">Model ID
-            <input placeholder="模型服务提供的标识" required maxLength={160}
-              value={draft.model} onChange={event => change('model', event.target.value)} />
-          </label>
-          <div className="model-budget">
-            <label className="field">上下文长度
-              <input type="number" min={1024} max={1048576} step={1} required value={draft.context_length || ''}
-                onChange={event => change('context_length', event.target.valueAsNumber)} />
-            </label>
-            <label className="field">最大输出 Token
-              <input type="number" min={128} max={MAX_OUTPUT_TOKENS} step={1} required value={draft.max_output_tokens || ''}
-                aria-describedby="output-budget-hint"
-                onChange={event => change('max_output_tokens', event.target.valueAsNumber)} />
-            </label>
-          </div>
-          <p id="output-budget-hint" className="muted">最多 393,216 Tokens，实际可用值取决于模型和上下文长度。</p>
-        </fieldset>
-        {testing && <p className="muted" role="status">正在检查模型服务和工具支持…</p>}
-        {error && <p className="model-error" role="alert">{error}</p>}
-        {result && (
-          <div className="model-result" role="status">
-            <ul>{checks.map(([key, label]) => (
-              <li key={key}>{label}<span className={`status-badge ${checkStyle[result[key]]}`}>{checkText[result[key]]}</span></li>
-            ))}</ul>
-            <p>{result.message}</p>
-          </div>
-        )}
-        <div className="model-actions">
-          {config && <button className="button secondary clear-model" type="button" disabled={testing} onClick={() => persist(null)}>清除配置</button>}
-          <button className="button secondary" type="button" disabled={testing} onClick={test}>测试连接</button>
-          <button className="button primary" type="submit" disabled={testing}>保存配置</button>
-        </div>
+    <Modal
+      opened
+      onClose={close}
+      title="模型配置"
+      centered
+      size="md"
+      closeButtonProps={{ 'aria-label': '关闭模型配置' }}
+    >
+      <form
+        onSubmit={event => {
+          event.preventDefault();
+          const value = validateDraft();
+          if (value) persist(value);
+        }}
+      >
+        <Stack gap="sm">
+          <TextInput
+            label="Endpoint"
+            placeholder="https://api.openai.com/v1"
+            required
+            disabled={testing}
+            value={draft.base_url}
+            onChange={event => change('base_url', event.currentTarget.value)}
+          />
+
+          <PasswordInput
+            label="API Key"
+            placeholder="sk-..."
+            autoComplete="new-password"
+            required
+            disabled={testing}
+            value={draft.api_key}
+            onChange={event => change('api_key', event.currentTarget.value)}
+          />
+
+          <TextInput
+            label="Model"
+            placeholder="gpt-4o / deepseek-chat"
+            required
+            disabled={testing}
+            value={draft.model}
+            onChange={event => change('model', event.currentTarget.value)}
+          />
+
+          <Group grow>
+            <NumberInput
+              label="上下文"
+              min={1024}
+              max={1048576}
+              disabled={testing}
+              value={draft.context_length}
+              onChange={value => change('context_length', typeof value === 'number' ? Math.trunc(value) : 0)}
+            />
+            <NumberInput
+              label="最大输出"
+              min={128}
+              max={MAX_OUTPUT_TOKENS}
+              disabled={testing}
+              value={draft.max_output_tokens}
+              onChange={value => change('max_output_tokens', typeof value === 'number' ? Math.trunc(value) : 0)}
+            />
+          </Group>
+
+          {error && (
+            <Alert color="red" variant="light" icon={<IconAlertCircle size={16} />}>
+              {error}
+            </Alert>
+          )}
+
+          {result && (
+            <Paper withBorder p="sm" radius="md" bg="gray.0">
+              <Stack gap={6}>
+                {checks.map(([key, label]) => (
+                  <Group key={key} justify="space-between">
+                    <Text size="xs">{label}</Text>
+                    <Badge size="sm" variant="light" color={checkColor[result[key]]}>
+                      {checkText[result[key]]}
+                    </Badge>
+                  </Group>
+                ))}
+                <Text size="xs" c="dimmed" mt={4}>{result.message}</Text>
+              </Stack>
+            </Paper>
+          )}
+
+          <Group justify="space-between" mt="xs">
+            <div>
+              {config && (
+                <Button
+                  variant="subtle"
+                  color="red"
+                  size="sm"
+                  leftSection={<IconTrash size={14} />}
+                  disabled={testing}
+                  onClick={() => persist(null)}
+                >
+                  清除配置
+                </Button>
+              )}
+            </div>
+            <Group gap="xs">
+              <Button
+                variant="default"
+                size="sm"
+                leftSection={<IconPlugConnected size={14} />}
+                loading={testing}
+                onClick={handleTest}
+              >
+                测试连接
+              </Button>
+              <Button
+                type="submit"
+                size="sm"
+                leftSection={<IconCheck size={14} />}
+                disabled={testing}
+              >
+                保存配置
+              </Button>
+            </Group>
+          </Group>
+        </Stack>
       </form>
     </Modal>
   );
