@@ -1,18 +1,24 @@
 import Dexie, { type EntityTable } from 'dexie';
 import { useEffect, useRef, useState } from 'react';
+import type { TableInfo } from './api';
 import { failDiagnosis, type DiagnosisRun } from './diagnosis';
 import type { QueryOutput } from './QueryResult';
 
 export interface Draft {
   id: string;
-  datasetId: string;
+  title?: string;
+  problem: string;
+  sample: string;
+  expectedOutput: string;
+  seedSql: string;
+  seedFingerprint?: string;
   sql: string;
-  goal: string;
+  tables?: TableInfo[];
   updatedAt: number;
   model?: { baseUrl: string; id: string };
 }
 
-interface StoredTurn extends DiagnosisRun {
+export interface StoredTurn extends DiagnosisRun {
   sessionId: string;
   createdAt: number;
 }
@@ -22,7 +28,6 @@ export interface StoredRun extends QueryOutput {
   sessionId: string;
   createdAt: number;
   source: 'manual' | 'agent';
-  datasetId?: string;
   turnId?: string;
 }
 
@@ -36,41 +41,72 @@ interface WorkspaceState {
   activeId: string;
   sessions: Session[];
 }
+
 type SaveStatus = 'saving' | 'saved' | 'failed';
 
-const db = new Dexie('querypilot.workspace') as Dexie & {
+const db = new Dexie('querypilot.workspace.v2') as Dexie & {
   sessions: EntityTable<Draft, 'id'>;
   messages: EntityTable<StoredTurn, 'id'>;
   sqlRuns: EntityTable<StoredRun, 'id'>;
 };
+
 db.version(1).stores({
   sessions: '&id,updatedAt',
   messages: '&id,sessionId,[sessionId+createdAt]',
   sqlRuns: '&id,sessionId,[sessionId+createdAt]',
 });
 
-const ACTIVE_KEY = 'querypilot.active-session';
+const ACTIVE_KEY = 'querypilot.active-session.v2';
+
 function readActive() {
   try { return sessionStorage.getItem(ACTIVE_KEY); } catch { return null; }
 }
+
 function rememberActive(id: string) {
-  try { sessionStorage.setItem(ACTIVE_KEY, id); } catch { /* The latest updated session remains available. */ }
+  try { sessionStorage.setItem(ACTIVE_KEY, id); } catch { /* ignore */ }
 }
+
 function freshSession(): Session {
-  return { draft: { id: crypto.randomUUID(), datasetId: '', sql: '', goal: '', updatedAt: Date.now() }, turns: [], runs: [] };
+  return {
+    draft: {
+      id: crypto.randomUUID(),
+      problem: '',
+      sample: '',
+      expectedOutput: '',
+      seedSql: '',
+      sql: '',
+      tables: [],
+      updatedAt: Date.now(),
+    },
+    turns: [],
+    runs: [],
+  };
 }
 
 async function loadSessions(): Promise<Session[]> {
   return db.transaction('r', [db.sessions, db.messages, db.sqlRuns], async () => {
     const [drafts, turns, runs] = await Promise.all([
-      db.sessions.orderBy('updatedAt').reverse().toArray(), db.messages.toArray(), db.sqlRuns.toArray(),
+      db.sessions.orderBy('updatedAt').reverse().toArray(),
+      db.messages.toArray(),
+      db.sqlRuns.toArray(),
     ]);
     return drafts.map(draft => ({
-      draft,
-      turns: turns.filter(turn => turn.sessionId === draft.id).sort((a, b) => a.createdAt - b.createdAt).map(turn =>
-        turn.status === 'running' ? { ...turn, ...failDiagnosis(turn, '诊断在页面刷新前中断。') } : turn,
-      ),
-      runs: runs.filter(run => run.sessionId === draft.id).sort((a, b) => a.createdAt - b.createdAt),
+      draft: {
+        ...draft,
+        problem: draft.problem ?? '',
+        sample: draft.sample ?? '',
+        expectedOutput: draft.expectedOutput ?? '',
+        seedSql: draft.seedSql ?? '',
+        sql: draft.sql ?? '',
+        tables: draft.tables ?? [],
+      },
+      turns: turns
+        .filter(turn => turn.sessionId === draft.id)
+        .sort((a, b) => a.createdAt - b.createdAt)
+        .map(turn => turn.status === 'running' ? { ...turn, ...failDiagnosis(turn, '调试在页面刷新前中断。') } : turn),
+      runs: runs
+        .filter(run => run.sessionId === draft.id)
+        .sort((a, b) => a.createdAt - b.createdAt),
     }));
   });
 }
@@ -147,7 +183,7 @@ export function useWorkspace() {
     return next;
   }
 
-  function edit(id: string, patch: Partial<Pick<Draft, 'datasetId' | 'sql' | 'goal'>>) {
+  function edit(id: string, patch: Partial<Pick<Draft, 'title' | 'problem' | 'sample' | 'expectedOutput' | 'seedSql' | 'seedFingerprint' | 'sql' | 'tables'>>) {
     const next = update(id, session => ({ ...session, draft: { ...session.draft, ...patch } }));
     if (next) enqueue(id, 'draft', () => db.sessions.put(next.draft));
   }
@@ -169,8 +205,24 @@ export function useWorkspace() {
     publish({ ...value, activeId: id });
   }
 
+  function deleteSession(id: string) {
+    const value = current.current;
+    if (!value) return;
+    const remaining = value.sessions.filter(session => session.draft.id !== id);
+    const sessions = remaining.length ? remaining : [freshSession()];
+    const activeId = value.activeId === id ? sessions[0].draft.id : value.activeId;
+    rememberActive(activeId);
+    publish({ activeId, sessions });
+    void db.transaction('rw', [db.sessions, db.messages, db.sqlRuns], async () => {
+      await db.sessions.delete(id);
+      await db.messages.where('sessionId').equals(id).delete();
+      await db.sqlRuns.where('sessionId').equals(id).delete();
+      if (!remaining.length) await db.sessions.put(sessions[0].draft);
+    });
+  }
+
   function addTurn(sessionId: string, turn: DiagnosisRun, model: NonNullable<Draft['model']>) {
-    const record = { ...turn, sessionId, createdAt: Date.now() };
+    const record: StoredTurn = { ...turn, sessionId, createdAt: Date.now() };
     const next = update(sessionId, session => ({
       ...session, draft: { ...session.draft, model }, turns: [...session.turns, record],
     }));
@@ -180,17 +232,28 @@ export function useWorkspace() {
     }));
   }
 
-  function updateTurn(sessionId: string, turnId: string, change: (turn: DiagnosisRun) => DiagnosisRun, run?: StoredRun) {
+  function updateTurn(
+    sessionId: string,
+    turnId: string,
+    change: (turn: DiagnosisRun) => DiagnosisRun,
+    options?: { run?: StoredRun; seedSql?: string; seedFingerprint?: string; tables?: TableInfo[] },
+  ) {
     let record: StoredTurn | undefined;
     const next = update(sessionId, session => {
       const turn = session.turns.find(item => item.id === turnId);
       if (!turn) return session;
       const changed = change(turn);
-      if (changed === turn) return session;
+      if (changed === turn && !options?.run && options?.seedSql === undefined && !options?.tables) return session;
       record = { ...turn, ...changed };
+      const draftPatch: Partial<Draft> = {};
+      if (options?.seedSql !== undefined) draftPatch.seedSql = options.seedSql;
+      if (options?.seedFingerprint !== undefined) draftPatch.seedFingerprint = options.seedFingerprint;
+      if (options?.tables !== undefined) draftPatch.tables = options.tables;
       return {
-        ...session, turns: session.turns.map(item => item === turn ? record! : item),
-        runs: run ? [...session.runs, run] : session.runs,
+        ...session,
+        draft: { ...session.draft, ...draftPatch },
+        turns: session.turns.map(item => item === turn ? record! : item),
+        runs: options?.run ? [...session.runs, options.run] : session.runs,
       };
     });
     if (!next || !record) return;
@@ -222,5 +285,17 @@ export function useWorkspace() {
     }));
   }
 
-  return { state, saveStates, loadError, edit, addSession, selectSession, addTurn, updateTurn, addRun, retry };
+  return {
+    state,
+    saveStates,
+    loadError,
+    edit,
+    addSession,
+    selectSession,
+    deleteSession,
+    addTurn,
+    updateTurn,
+    addRun,
+    retry,
+  };
 }
