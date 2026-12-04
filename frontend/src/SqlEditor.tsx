@@ -11,11 +11,10 @@ const editorTheme = EditorView.theme({
   '&': {
     backgroundColor: '#ffffff',
     color: '#0f172a',
-    minHeight: '220px',
-    maxHeight: '360px',
+    height: '220px',
   },
   '.cm-scroller': {
-    minHeight: '220px',
+    height: '100%',
     alignItems: 'stretch',
     lineHeight: '1.65',
     overflow: 'auto',

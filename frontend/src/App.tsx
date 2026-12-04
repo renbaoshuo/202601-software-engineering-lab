@@ -649,166 +649,166 @@ export default function App() {
         )}
 
         <main className="qp-center">
-          <ScrollArea style={{ flex: 1 }} type="auto">
-            {workspace.loadError && (
+          {workspace.loadError && (
+            <Alert color="red" variant="light" radius={0} icon={<IconAlertCircle size={15} />}>
+              <Text size="xs">本地历史读取失败，当前以临时会话运行。</Text>
+            </Alert>
+          )}
+
+          <section className="qp-section qp-section-fixed">
+            <div className="qp-pane-header">
+              <Tabs value={problemTab} onChange={setProblemTab} variant="pills" radius="sm">
+                <Tabs.List>
+                  <Tabs.Tab value="problem" py={4} px={10} fz="xs">题面</Tabs.Tab>
+                  <Tabs.Tab value="sample" py={4} px={10} fz="xs">
+                    <Group gap={5}>
+                      <span>样例</span>
+                      {tables.length > 0 && !sampleOutdated && (
+                        <span className="qp-dot" style={{ background: '#12b886' }} />
+                      )}
+                      {sampleOutdated && (
+                        <span className="qp-dot" style={{ background: '#fab005' }} />
+                      )}
+                    </Group>
+                  </Tabs.Tab>
+                </Tabs.List>
+              </Tabs>
+
+              <Group gap={6}>
+                {problemTab === 'sample' && (
+                  <>
+                    <Button
+                      size="compact-xs"
+                      variant="light"
+                      leftSection={<IconSparkles size={12} />}
+                      loading={parsingSample}
+                      disabled={!problem.trim()}
+                      onClick={() => void ensureSampleReady({ forceRebuild: true, fillFromProblem: true, switchToSchema: true })}
+                    >
+                      从题面填充
+                    </Button>
+                    {sample.trim() && (
+                      <Button
+                        size="compact-xs"
+                        variant="default"
+                        leftSection={<IconDatabase size={12} />}
+                        loading={parsingSample}
+                        onClick={() => void ensureSampleReady({ forceRebuild: true, switchToSchema: true })}
+                      >
+                        解析
+                      </Button>
+                    )}
+                  </>
+                )}
+                <ActionIcon
+                  size="xs"
+                  variant="subtle"
+                  color="gray"
+                  onClick={() => setProblemExpanded(v => !v)}
+                  aria-label="展开或收起题目区"
+                >
+                  {problemExpanded ? <IconChevronUp size={15} /> : <IconChevronDown size={15} />}
+                </ActionIcon>
+              </Group>
+            </div>
+
+            <Collapse expanded={problemExpanded}>
+              <div style={{ padding: '10px 14px' }}>
+                {problemTab === 'problem' ? (
+                  <Textarea
+                    size="xs"
+                    styles={{ input: { height: 148, resize: 'none', overflowY: 'auto' } }}
+                    placeholder="粘贴 SQL 题面…"
+                    value={problem}
+                    error={problemError || undefined}
+                    onChange={event => {
+                      workspace.edit(sessionId, { problem: event.currentTarget.value });
+                      setProblemError('');
+                    }}
+                  />
+                ) : (
+                  <div className="qp-sample-grid">
+                    <Textarea
+                      size="xs"
+                      styles={{ input: { height: 148, resize: 'none', overflowY: 'auto', fontFamily: 'var(--qp-mono)', fontSize: 12 } }}
+                      placeholder="建表 SQL 或样例表格…"
+                      value={sample}
+                      error={sampleError || undefined}
+                      onChange={event => {
+                        workspace.edit(sessionId, { sample: event.currentTarget.value });
+                        setSessionSampleError(sessionId, '');
+                      }}
+                    />
+                    <Textarea
+                      size="xs"
+                      styles={{ input: { height: 148, resize: 'none', overflowY: 'auto', fontFamily: 'var(--qp-mono)', fontSize: 12 } }}
+                      placeholder="期望输出（可选）…"
+                      value={expectedOutput}
+                      onChange={event => workspace.edit(sessionId, { expectedOutput: event.currentTarget.value })}
+                    />
+                  </div>
+                )}
+              </div>
+            </Collapse>
+          </section>
+
+          <section className="qp-section qp-section-fixed">
+            <div className="qp-pane-header">
+              <Group gap="xs">
+                <Text fw={650} size="xs">SQL</Text>
+                <Text size="xs" c="dimmed" className="qp-mono">SQLite</Text>
+              </Group>
+              <Group gap={6}>
+                <Button
+                  size="compact-xs"
+                  variant="default"
+                  leftSection={<IconPlayerPlay size={13} />}
+                  loading={running || parsingSample}
+                  disabled={!sql.trim()}
+                  onClick={() => void runQuery()}
+                >
+                  {parsingSample ? '解析样例…' : '运行'}
+                </Button>
+                <Button
+                  size="compact-xs"
+                  leftSection={<IconSparkles size={13} />}
+                  loading={diagnosing || parsingSample}
+                  onClick={() => void startDebug()}
+                >
+                  {parsingSample && !running ? '解析样例…' : '调试求解'}
+                </Button>
+              </Group>
+            </div>
+
+            {diagnosisIssue && (
               <Alert color="red" variant="light" radius={0} icon={<IconAlertCircle size={15} />}>
-                <Text size="xs">本地历史读取失败，当前以临时会话运行。</Text>
+                <Text size="xs">{diagnosisIssue}</Text>
               </Alert>
             )}
 
-            <section className="qp-section">
-              <div className="qp-pane-header">
-                <Tabs value={problemTab} onChange={setProblemTab} variant="pills" radius="sm">
-                  <Tabs.List>
-                    <Tabs.Tab value="problem" py={4} px={10} fz="xs">题面</Tabs.Tab>
-                    <Tabs.Tab value="sample" py={4} px={10} fz="xs">
-                      <Group gap={5}>
-                        <span>样例</span>
-                        {tables.length > 0 && !sampleOutdated && (
-                          <span className="qp-dot" style={{ background: '#12b886' }} />
-                        )}
-                        {sampleOutdated && (
-                          <span className="qp-dot" style={{ background: '#fab005' }} />
-                        )}
-                      </Group>
-                    </Tabs.Tab>
-                  </Tabs.List>
-                </Tabs>
+            <SqlEditor
+              value={sql}
+              onChange={value => workspace.edit(sessionId, { sql: value })}
+              onRun={() => void runQuery()}
+              tables={tables}
+            />
+          </section>
 
-                <Group gap={6}>
-                  {problemTab === 'sample' && (
-                    <>
-                      <Button
-                        size="compact-xs"
-                        variant="light"
-                        leftSection={<IconSparkles size={12} />}
-                        loading={parsingSample}
-                        disabled={!problem.trim()}
-                        onClick={() => void ensureSampleReady({ forceRebuild: true, fillFromProblem: true, switchToSchema: true })}
-                      >
-                        从题面填充
-                      </Button>
-                      {sample.trim() && (
-                        <Button
-                          size="compact-xs"
-                          variant="default"
-                          leftSection={<IconDatabase size={12} />}
-                          loading={parsingSample}
-                          onClick={() => void ensureSampleReady({ forceRebuild: true, switchToSchema: true })}
-                        >
-                          解析
-                        </Button>
-                      )}
-                    </>
-                  )}
-                  <ActionIcon
-                    size="xs"
-                    variant="subtle"
-                    color="gray"
-                    onClick={() => setProblemExpanded(v => !v)}
-                    aria-label="展开或收起题目区"
-                  >
-                    {problemExpanded ? <IconChevronUp size={15} /> : <IconChevronDown size={15} />}
-                  </ActionIcon>
-                </Group>
-              </div>
+          <section className="qp-bottom-pane">
+            <Tabs value={bottomTab} onChange={setBottomTab} className="qp-bottom-tabs">
+              <Tabs.List px={14} bg="gray.0" style={{ flexShrink: 0 }}>
+                <Tabs.Tab value="result" fz="xs" py={8} leftSection={<IconTerminal2 size={13} />}>
+                  结果
+                </Tabs.Tab>
+                <Tabs.Tab value="schema" fz="xs" py={8} leftSection={<IconTable size={13} />}>
+                  表结构{tables.length > 0 ? ` (${tables.length})` : ''}
+                </Tabs.Tab>
+                <Tabs.Tab value="history" fz="xs" py={8} leftSection={<IconHistory size={13} />}>
+                  记录{runs.length > 0 ? ` (${runs.length})` : ''}
+                </Tabs.Tab>
+              </Tabs.List>
 
-              <Collapse expanded={problemExpanded}>
-                <div style={{ padding: '10px 14px' }}>
-                  {problemTab === 'problem' ? (
-                    <Textarea
-                      size="xs"
-                      styles={{ input: { height: 148, resize: 'none', overflowY: 'auto' } }}
-                      placeholder="粘贴 SQL 题面…"
-                      value={problem}
-                      error={problemError || undefined}
-                      onChange={event => {
-                        workspace.edit(sessionId, { problem: event.currentTarget.value });
-                        setProblemError('');
-                      }}
-                    />
-                  ) : (
-                    <div className="qp-sample-grid">
-                      <Textarea
-                        size="xs"
-                        styles={{ input: { height: 148, resize: 'none', overflowY: 'auto', fontFamily: 'var(--qp-mono)', fontSize: 12 } }}
-                        placeholder="建表 SQL 或样例表格…"
-                        value={sample}
-                        error={sampleError || undefined}
-                        onChange={event => {
-                          workspace.edit(sessionId, { sample: event.currentTarget.value });
-                          setSessionSampleError(sessionId, '');
-                        }}
-                      />
-                      <Textarea
-                        size="xs"
-                        styles={{ input: { height: 148, resize: 'none', overflowY: 'auto', fontFamily: 'var(--qp-mono)', fontSize: 12 } }}
-                        placeholder="期望输出（可选）…"
-                        value={expectedOutput}
-                        onChange={event => workspace.edit(sessionId, { expectedOutput: event.currentTarget.value })}
-                      />
-                    </div>
-                  )}
-                </div>
-              </Collapse>
-            </section>
-
-            <section className="qp-section">
-              <div className="qp-pane-header">
-                <Group gap="xs">
-                  <Text fw={650} size="xs">SQL</Text>
-                  <Text size="xs" c="dimmed" className="qp-mono">SQLite</Text>
-                </Group>
-                <Group gap={6}>
-                  <Button
-                    size="compact-xs"
-                    variant="default"
-                    leftSection={<IconPlayerPlay size={13} />}
-                    loading={running || parsingSample}
-                    disabled={!sql.trim()}
-                    onClick={() => void runQuery()}
-                  >
-                    {parsingSample ? '解析样例…' : '运行'}
-                  </Button>
-                  <Button
-                    size="compact-xs"
-                    leftSection={<IconSparkles size={13} />}
-                    loading={diagnosing || parsingSample}
-                    onClick={() => void startDebug()}
-                  >
-                    {parsingSample && !running ? '解析样例…' : '调试求解'}
-                  </Button>
-                </Group>
-              </div>
-
-              {diagnosisIssue && (
-                <Alert color="red" variant="light" radius={0} icon={<IconAlertCircle size={15} />}>
-                  <Text size="xs">{diagnosisIssue}</Text>
-                </Alert>
-              )}
-
-              <SqlEditor
-                value={sql}
-                onChange={value => workspace.edit(sessionId, { sql: value })}
-                onRun={() => void runQuery()}
-                tables={tables}
-              />
-            </section>
-
-            <section>
-              <Tabs value={bottomTab} onChange={setBottomTab}>
-                <Tabs.List px={14} bg="gray.0">
-                  <Tabs.Tab value="result" fz="xs" py={8} leftSection={<IconTerminal2 size={13} />}>
-                    结果
-                  </Tabs.Tab>
-                  <Tabs.Tab value="schema" fz="xs" py={8} leftSection={<IconTable size={13} />}>
-                    表结构{tables.length > 0 ? ` (${tables.length})` : ''}
-                  </Tabs.Tab>
-                  <Tabs.Tab value="history" fz="xs" py={8} leftSection={<IconHistory size={13} />}>
-                    记录{runs.length > 0 ? ` (${runs.length})` : ''}
-                  </Tabs.Tab>
-                </Tabs.List>
-
+              <ScrollArea style={{ flex: 1, minHeight: 0 }} type="auto">
                 <Tabs.Panel value="result" p="sm">
                   <QueryResult
                     output={output}
@@ -846,9 +846,9 @@ export default function App() {
                     onLoadSql={statement => workspace.edit(sessionId, { sql: statement })}
                   />
                 </Tabs.Panel>
-              </Tabs>
-            </section>
-          </ScrollArea>
+              </ScrollArea>
+            </Tabs>
+          </section>
         </main>
 
         <DiagnosisPanel
